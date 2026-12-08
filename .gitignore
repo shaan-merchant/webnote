@@ -1,0 +1,40 @@
+.env
+.venv/
+__pycache__/
+*.db
+server/google_credentials.json
+server/google_token.json
+firmware/src/secrets.h
+.pio/
+
+# personal sleep picture (third-party artwork, keep out of the repo)
+firmware/src/sleep_image.h
+firmware/art/sleep_preview.png
+server/spotify_token.json
+firmware/src/boot_sound.h
+
+server/notion_ids.json
+
+server/server.log
+
+firmware/src/free_day_image.h
+firmware/art/free_day_src.png
+firmware/art/free_day_preview.png
+
+# screen mock-ups that include the personal pictures (tools/mock_screen.py)
+firmware/art/screens/*_personal.png
+
+# logs from the server and its watcher
+*.log
+
+# private working notes about the owner's own setup (network, accounts); not for the public repo
+HANDOFF.md
+
+# superseded by art/screens/ (tools/mock_screen.py)
+firmware/art/screens_mock.png
+
+# old launch attempts, replaced by server/start_server.ps1
+server/run_server.cmd
+server/start_hidden.vbs
+server/start_detached.py
+server/run.ps1

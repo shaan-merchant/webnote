@@ -1,0 +1,11 @@
+anthropic>=1.0
+fastapi
+uvicorn[standard]
+python-dotenv
+tzdata
+faster-whisper
+google-api-python-client
+google-auth-oauthlib
+requests
+pillow
+piper-tts
