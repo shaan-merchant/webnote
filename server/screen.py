@@ -38,6 +38,16 @@ def short_time(iso: str) -> str:
     return f"{hour}:{t.minute:02d}{'a' if t.hour < 12 else 'p'}"
 
 
+DUET_MARK = "* "  # put before to-dos that Claude Duet added, so they stand out on the device
+
+
+def todo_line(t: dict) -> str:
+    """One to-do as a list line: Duet's marked, open ones with their short due date."""
+    due = f" ({short_due(t['due'])})" if t.get("due") and not t.get("done") else ""
+    mark = DUET_MARK if t.get("source") == "Duet" else ""
+    return f"{mark}{t['text']}{due}"
+
+
 def short_due(iso: str | None) -> str:
     if not iso:
         return ""

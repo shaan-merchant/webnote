@@ -304,7 +304,7 @@ TOOLS = [
     },
     {
         "name": "list_todos",
-        "description": "List to-dos, soonest due first. Open items only unless include_done is true.",
+        "description": "List to-dos, soonest due first. Open items only unless include_done is true. Each has a source: WEBNOTE (added on the device or dashboard) or Duet (added by the user's Claude Duet agent).",
         "input_schema": {
             "type": "object",
             "properties": {"include_done": {"type": "boolean"}},

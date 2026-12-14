@@ -62,7 +62,7 @@ def _split_due(text: str) -> tuple[str, str | None]:
 
 
 def _todo_lines(todos: list[dict]) -> list[str]:
-    return [f"{t['text']} {('(' + screen.short_due(t['due']) + ')') if t['due'] else ''}".strip() for t in todos]
+    return [screen.todo_line(t) for t in todos]
 
 
 def _show_todos(title: str = "To-dos") -> dict:

@@ -46,6 +46,7 @@
   li.todo input { width: 20px; height: 20px; accent-color: var(--accent); flex: none; }
   li.todo .text { flex: 1; overflow-wrap: anywhere; }
   li.todo.done .text { color: var(--muted); text-decoration: line-through; }
+  .tag { font-size: 12px; padding: 1px 6px; border-radius: 6px; background: var(--line); color: var(--muted); white-space: nowrap; }
   .due { color: var(--muted); font-size: 13px; white-space: nowrap; }
   .due.late { color: var(--danger); }
   .empty { color: var(--muted); padding: 10px 0 2px; }
@@ -171,6 +172,7 @@ function todoRow(t) {
   box.setAttribute("aria-label", (t.done ? "Reopen: " : "Done: ") + t.text);
   box.onchange = () => act(() => api("POST", `/api/todos/${t.id}/done`, { done: box.checked }));
   li.append(box, el("span", "text", t.text));
+  if (t.source === "Duet") li.append(el("span", "tag", "Duet"));
   const due = dueLabel(t.due);
   if (due && !t.done) li.append(el("span", "due" + (due.late ? " late" : ""), due.text));
   const del = el("button", "ghost", "×");

@@ -114,10 +114,7 @@ def todos():
     done_today = tools.todos_done_today()
     shown = open_items[: screen.ITEMS_MAX]
     shown += done_today[::-1][: screen.ITEMS_MAX - len(shown)]  # latest finished first
-    lines = [
-        t["text"] if t["done"] else f"{t['text']} {('(' + screen.short_due(t['due']) + ')') if t['due'] else ''}".strip()
-        for t in shown
-    ]
+    lines = [screen.todo_line(t) for t in shown]
     body = f"{len(open_items)} open" + (f", top {screen.ITEMS_MAX} shown" if len(open_items) > screen.ITEMS_MAX else "")
     if done_today:
         body += f", {len(done_today)} done today"

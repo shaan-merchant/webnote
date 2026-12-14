@@ -3,6 +3,7 @@
 Two databases, created by `python notion.py setup` inside a page shared with the integration:
 
   Tasks   Name (title) | Done (checkbox) | Due (date) | Done on (date, added on first tick)
+          | Source (select: WEBNOTE or Duet; empty counts as WEBNOTE)
   Habits  Name (title, the date as text) | Date (date) | one checkbox column per habit
 
 A habit is simply a checkbox column of the Habits database: add a column in Notion and it
@@ -23,6 +24,7 @@ import requests
 API = "https://api.notion.com/v1"
 VERSION = "2022-06-28"
 IDS_PATH = Path(__file__).parent / "notion_ids.json"
+SOURCE = "Source"  # select column of Tasks: who added the to-do (WEBNOTE, or Claude Duet via Notion)
 DONE_ON = "Done on"  # date column of Tasks: the day a to-do was ticked from the device or dashboard
 CACHE_S = 15       # reads are reused for this long, so screen fetches do not each wait on Notion
 HISTORY_DAYS = 400  # how far back habit rows are read (bounds the longest streak shown)
@@ -121,6 +123,7 @@ def _all_todos() -> list[dict]:
                 "text": _text(r["properties"]["Name"]) or "(untitled)",
                 "due": _due_out(r["properties"].get("Due")),
                 "done": bool(r["properties"].get("Done", {}).get("checkbox")),
+                "source": ((r["properties"].get(SOURCE) or {}).get("select") or {}).get("name") or "WEBNOTE",
                 "done_on": (((r["properties"].get(DONE_ON) or {}).get("date") or {}).get("start") or "")[:10],
                 "edited": r["last_edited_time"],
                 "created": r["created_time"],
@@ -134,7 +137,7 @@ def _all_todos() -> list[dict]:
 
 
 def list_todos(include_done: bool = False) -> list[dict]:
-    todos = [{k: t[k] for k in ("id", "text", "due", "done")} for t in _all_todos()]
+    todos = [{k: t[k] for k in ("id", "text", "due", "done", "source")} for t in _all_todos()]
     if include_done:  # open ones first, then the most recently created done ones
         return [t for t in todos if not t["done"]] + [t for t in todos if t["done"]][-15:]
     return [t for t in todos if not t["done"]]
@@ -152,16 +155,22 @@ def todos_done_on(day: date) -> list[dict]:
 
     hits = [t for t in _all_todos() if t["done"] and finished(t) == day.isoformat()]
     hits.sort(key=lambda t: t["edited"])
-    return [{k: t[k] for k in ("id", "text", "due", "done")} for t in hits]
+    return [{k: t[k] for k in ("id", "text", "due", "done", "source")} for t in hits]
 
 
 def add_todo(text: str, due: str | None) -> dict:
+    _ensure_source()
     page = _call(
         "POST",
         "/pages",
         {
             "parent": {"database_id": _ids()["tasks"]},
-            "properties": {"Name": _title(text), "Done": {"checkbox": False}, "Due": _due_in(due)},
+            "properties": {
+                "Name": _title(text),
+                "Done": {"checkbox": False},
+                "Due": _due_in(due),
+                SOURCE: {"select": {"name": "WEBNOTE"}},
+            },
         },
     )
     _cache.pop("todos", None)
@@ -169,6 +178,19 @@ def add_todo(text: str, due: str | None) -> dict:
 
 
 _has_done_on = False
+_has_source = False
+
+
+def _ensure_source() -> None:
+    """Adds the "Source" select column to the Tasks database the first time it is needed."""
+    global _has_source
+    if _has_source:
+        return
+    db_id = _ids()["tasks"]
+    if SOURCE not in _call("GET", f"/databases/{db_id}")["properties"]:
+        options = [{"name": "WEBNOTE", "color": "blue"}, {"name": "Duet", "color": "purple"}]
+        _call("PATCH", f"/databases/{db_id}", {"properties": {SOURCE: {"select": {"options": options}}}})
+    _has_source = True
 
 
 def _ensure_done_on() -> None:
@@ -435,7 +457,10 @@ def setup() -> None:
     names = [h["name"] for h in old_habits] or ["Gym", "Read"]
 
     ids = {
-        "tasks": make("Tasks", {"Name": {"title": {}}, "Done": {"checkbox": {}}, "Due": {"date": {}}}),
+        "tasks": make("Tasks", {
+            "Name": {"title": {}}, "Done": {"checkbox": {}}, "Due": {"date": {}},
+            SOURCE: {"select": {"options": [{"name": "WEBNOTE", "color": "blue"}, {"name": "Duet", "color": "purple"}]}},
+        }),
         "habits": make("Habits", {"Name": {"title": {}}, "Date": {"date": {}}, **{n: {"checkbox": {}} for n in names}}),
     }
     IDS_PATH.write_text(json.dumps(ids, indent=2))
