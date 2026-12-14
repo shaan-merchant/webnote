@@ -23,7 +23,7 @@ import requests
 
 API = "https://api.notion.com/v1"
 VERSION = "2022-06-28"
-IDS_PATH = Path(__file__).parent / "notion_ids.json"
+IDS_PATH = Path(os.getenv("NOTION_IDS", Path(__file__).parent / "notion_ids.json"))
 SOURCE = "Source"  # select column of Tasks: who added the to-do (WEBNOTE, or Claude Duet via Notion)
 DONE_ON = "Done on"  # date column of Tasks: the day a to-do was ticked from the device or dashboard
 CACHE_S = 15       # reads are reused for this long, so screen fetches do not each wait on Notion

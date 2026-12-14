@@ -11,6 +11,12 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent / ".env")  # before importing modules that read env
 
+import storage  # noqa: E402
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+storage.setup()  # cloud: point the data files at the volume; also before those imports
+
+import base64  # noqa: E402
 import ipaddress  # noqa: E402
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request  # noqa: E402
@@ -28,7 +34,6 @@ import stt  # noqa: E402
 import tools  # noqa: E402
 import tts  # noqa: E402
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("webnote")
 
 MAX_AUDIO_BYTES = 4 * 1024 * 1024  # 60 s of 16 kHz mono 16-bit is about 1.9 MB
@@ -277,10 +282,30 @@ def music():
 
 
 # ---------- dashboard (the web page for phone and laptop) ----------
-# No login yet, so these only answer the laptop itself and devices on the home network.
-# A login must be added before the server is ever put on the internet.
+# With WEBNOTE_DASH_PASSWORD set, the page asks for that password (any user name) from
+# everyone. Without it, the page only answers the laptop itself and the home network, and
+# in the cloud, where every visitor arrives through the host's proxy, it is switched off.
 
 TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
+IN_CLOUD = bool(os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("WEBNOTE_PUBLIC"))
+
+
+def dash_guard(request: Request):
+    password = os.getenv("WEBNOTE_DASH_PASSWORD", "")
+    if password:
+        given = ""
+        auth = request.headers.get("authorization", "")
+        if auth.lower().startswith("basic "):
+            try:
+                given = base64.b64decode(auth[6:]).decode().partition(":")[2]
+            except ValueError:
+                pass
+        if not hmac.compare_digest(given.encode(), password.encode()):
+            raise HTTPException(401, "password needed", headers={"WWW-Authenticate": 'Basic realm="WEBNOTE"'})
+        return
+    if IN_CLOUD:
+        raise HTTPException(403, "dashboard is off: set WEBNOTE_DASH_PASSWORD on the server to use it")
+    lan_only(request)
 
 
 def lan_only(request: Request):
@@ -294,7 +319,7 @@ def lan_only(request: Request):
         raise HTTPException(403, "dashboard is only available on the home network")
 
 
-dash = APIRouter(dependencies=[Depends(lan_only)])
+dash = APIRouter(dependencies=[Depends(dash_guard)])
 
 
 def _bad(e: Exception):

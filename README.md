@@ -111,6 +111,26 @@ with the Arduino IDE or `arduino-cli` (board: ESP32S3 Dev Module, PSRAM: OPI), o
 PlatformIO using `platformio.ini`. Optional images and the boot sound are generated with
 the scripts in `firmware/tools/` and are not included.
 
+## Running in the cloud (Railway)
+
+The same server runs on [Railway](https://railway.com), so no laptop has to stay on. The
+`server/Dockerfile` bakes in the Whisper and Piper models; `server/storage.py` keeps the
+files the server writes on a volume.
+
+1. Do the logins once on the laptop as above (`python gcal.py`, `python spotify.py`,
+   `python notion.py setup`), then run `python railway_env.py` there. It prints three
+   variables that carry those logins over. Keep the output private.
+2. On Railway: New Project, Deploy from GitHub repo. In the service's Settings, set
+   **Root Directory** to `/server` and **Config file path** to `/server/railway.json`.
+3. Add a **Volume** to the service, mounted at `/data`.
+4. Under **Variables**, add `WEBNOTE_DATA_DIR=/data`, `WEBNOTE_DEVICE_TOKEN`,
+   `ANTHROPIC_API_KEY`, `NOTION_API_KEY`, `WEBNOTE_TZ`, `WEBNOTE_DASH_PASSWORD`, any other
+   settings from `.env`, and the three lines from step 1.
+5. Under **Networking**, Generate Domain. Check `https://<domain>/health` shows `{"ok":true}`.
+6. Put that https address in `SERVER_URL` in `firmware/src/secrets.h` and flash the board.
+
+Give the service about 2 GB of memory: Whisper and Piper stay loaded.
+
 ## Status
 
 A personal project in daily use. Known issues:

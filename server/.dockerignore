@@ -1,0 +1,8 @@
+.env
+*.json
+!railway.json
+*.db
+*.log
+__pycache__/
+.venv/
+*.ps1
