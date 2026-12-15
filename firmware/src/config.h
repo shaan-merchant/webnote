@@ -56,8 +56,8 @@
 // reachable (it went unreachable for ~15 s after quiet spells). 0 turns it off.
 #define KEEPALIVE_MS 3000UL
 
-// Clock. Time zone in POSIX form; this one is US Pacific with daylight saving.
-#define TZ_INFO "PST8PDT,M3.2.0,M11.1.0"
+// Clock. Time zone in POSIX form; this one is US Eastern with daylight saving.
+#define TZ_INFO "EST5EDT,M3.2.0,M11.1.0"
 #define CLOCK_NAP_MS (15UL * 1000UL)     // on the clock, start napping between minutes this long after the last press
 #define TIME_RESYNC_S (3L * 3600L)       // while napping, join WiFi this often to correct the time and fetch calendar events
 // Night mode, on battery only: between these hours (24-hour clock) the minute updates stop
