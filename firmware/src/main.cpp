@@ -1005,7 +1005,10 @@ const unsigned long FRESH_MS = 30000; // a cached screen younger than this is no
 
 // Optional second server address (secrets.h), used on the phone hotspot, where the home
 // address cannot be reached. It is an https:// address on the public internet.
-String serverBase() { return (onHotspot && serverUrl2.length()) ? serverUrl2 : serverUrl; }
+// A cloud (https) SERVER_URL works on every network, so then the second address is not used.
+String serverBase() {
+  return (onHotspot && serverUrl2.length() && !serverUrl.startsWith("https://")) ? serverUrl2 : serverUrl;
+}
 
 // Starts a request to the server. For https the server's certificate is checked against the
 // Let's Encrypt roots, so the device token is never sent to an impostor.
