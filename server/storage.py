@@ -11,11 +11,13 @@ In the cloud (Railway), set WEBNOTE_DATA_DIR to a mounted volume, e.g. /data. Th
       SPOTIFY_TOKEN_JSON   contents of server/spotify_token.json
       NOTION_IDS_JSON      contents of server/notion_ids.json
 
-    Once the file exists the variable is ignored, because the server refreshes the tokens
-    and rewrites the files itself. Print all three with `python railway_env.py` on the laptop.
+    After that the server refreshes the tokens and rewrites the files itself, so the variable
+    is only used again when its value changes (a new login pasted in replaces the file).
+    Print all three with `python railway_env.py` on the laptop.
 
 Must run before the modules that read these paths are imported (app.py does it first).
 """
+import hashlib
 import json
 import logging
 import os
@@ -41,7 +43,16 @@ def setup() -> None:
     for name, (path_var, seed_var) in FILES.items():
         path = Path(os.environ.setdefault(path_var, str(root / name)))
         seed = os.getenv(seed_var, "").strip()
-        if path.exists() or not seed:
+        if not seed:
+            continue
+        # Remember which value was last written, so an unchanged variable never overwrites
+        # a token the server has since refreshed, and a changed one always does.
+        marker = path.with_name(path.name + ".seed")
+        digest = hashlib.sha256(seed.encode()).hexdigest()
+        if path.exists() and marker.exists() and marker.read_text() == digest:
+            continue
+        if path.exists() and not marker.exists():
+            marker.write_text(digest)  # written by an earlier version: keep it, start tracking
             continue
         try:
             json.loads(seed)
@@ -49,4 +60,5 @@ def setup() -> None:
             log.error("%s is not valid JSON; %s was not written", seed_var, name)
             continue
         path.write_text(seed)
+        marker.write_text(digest)
         log.info("wrote %s from %s", path, seed_var)
