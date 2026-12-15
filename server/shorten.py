@@ -1,4 +1,4 @@
-"""Short labels for very long to-dos, so each fits on the device's to-do screen in full.
+"""Short labels for to-dos, so each shows in full on the device's to-do screen, in two lines.
 
 The full name stays in Notion; only the device shows the short form. Labels are made by
 Claude once per distinct name, in the background, and kept in the server's SQLite database,
@@ -14,7 +14,7 @@ import tools
 
 log = logging.getLogger("webnote.shorten")
 
-MAX = screen.TODO_ITEM_MAX - 6  # only names too long for the screen are shortened; " (Wed)" fits after
+MAX = 34  # longer names get a shorter wording; with " (Wed)" after it, about two lines on the device
 
 SCHEMA = {
     "type": "object",
@@ -80,7 +80,7 @@ def _start(missing: list[str]) -> None:
             if len(out) != len(missing):
                 log.warning("got %d labels for %d to-dos; skipped", len(out), len(missing))
                 return
-            rows = [(t, screen.ascii_clip(s, MAX)) for t, s in zip(missing, out) if s.strip()]
+            rows = [(t, screen.ascii_clip(s, screen.TODO_ITEM_MAX)) for t, s in zip(missing, out) if s.strip()]
             with tools.db() as conn:
                 conn.executemany("INSERT OR REPLACE INTO short_labels (text, label) VALUES (?, ?)", rows)
             log.info("shortened %d to-dos", len(rows))

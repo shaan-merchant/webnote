@@ -6,7 +6,7 @@ TITLE_MAX = 20
 BODY_MAX = 200
 ITEM_MAX = 26   # characters per list line at the device's small font
 ITEMS_MAX = 5
-TODO_ITEM_MAX = 72  # a to-do wraps to up to four lines on the device's to-do screen
+TODO_ITEM_MAX = 120  # a to-do is never cut: it wraps on the device (up to four lines)
 TODOS_OPEN_MAX = 15  # the device pages through these; more would not fit its sleep memory
 TODOS_DONE_MAX = 3   # finished today, shown crossed off after the open ones
 SCREENS = ("mission", "text", "agenda", "todos", "music", "habits", "week")
@@ -51,8 +51,7 @@ def todo_line(t: dict, label: str | None = None) -> str:
     due = f" ({short_due(t['due'])})" if t.get("due") and not t.get("done") else ""
     mark = DUET_MARK if t.get("source") == "Duet" else ""
     name = label or t["text"]
-    room = TODO_ITEM_MAX - len(mark) - len(due)  # cut the name, never the due date
-    return f"{mark}{ascii_clip(name, room)}{due}"
+    return f"{mark}{ascii_clip(name, TODO_ITEM_MAX)}{due}"
 
 
 def short_id(todo_id) -> str:
