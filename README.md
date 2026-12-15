@@ -121,7 +121,8 @@ files the server writes on a volume.
    `python notion.py setup`), then run `python railway_env.py` there. It prints three
    variables that carry those logins over. Keep the output private.
 2. On Railway: New Project, Deploy from GitHub repo. In the service's Settings, set
-   **Root Directory** to `/server` and **Config file path** to `/server/railway.json`.
+   **Root Directory** to `/server` (Railway then builds `server/Dockerfile`), and under
+   Deploy set the **Healthcheck Path** to `/health`.
 3. Add a **Volume** to the service, mounted at `/data`.
 4. Under **Variables**, add `WEBNOTE_DATA_DIR=/data`, `WEBNOTE_DEVICE_TOKEN`,
    `ANTHROPIC_API_KEY`, `NOTION_API_KEY`, `WEBNOTE_TZ`, `WEBNOTE_DASH_PASSWORD`, any other

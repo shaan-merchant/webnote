@@ -1,6 +1,5 @@
 .env
 *.json
-!railway.json
 *.db
 *.log
 __pycache__/
