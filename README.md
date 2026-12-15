@@ -133,6 +133,18 @@ files the server writes on a volume.
 
 Give the service about 2 GB of memory: Whisper and Piper stay loaded.
 
+## Wireless updates
+
+Every push that changes the firmware is built by GitHub Actions
+([`.github/workflows/firmware.yml`](.github/workflows/firmware.yml)) and published as a
+release `fw-<number>`. The board asks the server for the newest one every six hours (when the
+battery is above 50% or it is on USB), downloads it, checks its MD5 and restarts into it. A
+version that cannot reach the server within three restarts is rolled back.
+
+These builds contain no secrets or personal pictures: a build made on the computer copies
+`secrets.h` into the board's NVS and the pictures and boot sound into LittleFS, and the
+wireless builds read them from there. So the first time, flash once over USB.
+
 ## Status
 
 A personal project in daily use. Known issues:

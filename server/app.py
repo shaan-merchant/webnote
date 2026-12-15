@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
 import agent  # noqa: E402
+import firmware  # noqa: E402
 import gcal  # noqa: E402
 import habits  # noqa: E402
 import notion  # noqa: E402
@@ -62,6 +63,25 @@ def device(
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/v1/firmware", dependencies=[Depends(device)])
+def firmware_latest():
+    """The newest firmware build (see firmware.py). version 0 means none."""
+    try:
+        return firmware.latest()
+    except Exception as e:
+        log.error("firmware: %s", e)
+        return {"version": 0}
+
+
+@app.get("/v1/firmware.bin", dependencies=[Depends(device)])
+def firmware_image():
+    data = firmware.image()
+    if data is None:
+        raise HTTPException(404, "no firmware build")
+    log.info("firmware: sending %d bytes to the device", len(data))
+    return Response(data, media_type="application/octet-stream")
 
 
 @app.post("/v1/ask", dependencies=[Depends(device)])

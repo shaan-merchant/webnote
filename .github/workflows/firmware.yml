@@ -1,0 +1,62 @@
+# Builds the firmware for wireless updates and publishes it as a release (fw-<run number>,
+# file webnote.bin). The device's server passes the newest one on (server/firmware.py).
+#
+# The build uses secrets.h.example and none of the personal pictures or sound: the device
+# keeps its real settings and those files in its own flash, copied there by a USB flash of a
+# build made on the computer. So nothing private is in these public builds.
+name: Firmware
+
+on:
+  push:
+    branches: [main, railway]
+    paths: ["firmware/src/**", "firmware/firmware.ino", ".github/workflows/firmware.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      FQBN: esp32:esp32:esp32s3:FlashSize=8M,PSRAM=opi,CDCOnBoot=cdc,USBMode=hwcdc,PartitionScheme=default_8MB
+      VERSION: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Cache boards and libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp32-${{ hashFiles('.github/workflows/firmware.yml') }}
+
+      - name: Install the ESP32 core and libraries
+        run: |
+          arduino-cli config init --overwrite --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install GxEPD2 "Adafruit GFX Library" ArduinoJson
+
+      - name: Build
+        run: |
+          cp firmware/src/secrets.h.example firmware/src/secrets.h
+          arduino-cli compile --fqbn "$FQBN" --output-dir build \
+            --build-property "compiler.cpp.extra_flags=-DWEBNOTE_CI -DFW_VERSION=$VERSION" firmware
+          cp build/firmware.ino.bin webnote.bin
+          ls -l webnote.bin
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "fw-$VERSION" webnote.bin \
+            --title "Firmware v$VERSION" --latest=false \
+            --notes "Wireless update built from ${GITHUB_SHA::7} on ${GITHUB_REF_NAME}."

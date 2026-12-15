@@ -8,6 +8,9 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Preferences.h>
+#include <LittleFS.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
 #include <ArduinoJson.h>
 #include <GxEPD2_BW.h>
 #include <Fonts/FreeSans9pt7b.h>
@@ -23,21 +26,28 @@
 #include "config.h"
 #include "secrets.h"
 #include "le_roots.h"
+// Wireless updates (see "updates" below) are built by GitHub without secrets.h or the personal
+// pictures and sound, so a build made on the computer copies those into the board's own flash
+// (settings into NVS, pictures and sound into LittleFS) for the wireless builds to read.
+// WEBNOTE_CI and FW_VERSION are set by .github/workflows/firmware.yml.
+#ifndef FW_VERSION
+#define FW_VERSION 0 // a build made on the computer: any wireless build is newer
+#endif
 // Optional personal sleep picture, made with tools/img2epd.py. Gitignored; the build works without it.
-#if __has_include("sleep_image.h")
+#if !defined(WEBNOTE_CI) && __has_include("sleep_image.h")
 #include "sleep_image.h"
 #define HAVE_SLEEP_IMAGE
 #endif
 // Optional boot sound, made with tools/audio2h.py. Also gitignored and optional.
 // Optional personal picture for the home screen on a day with no events (tools/img2bitmap.py).
-#if __has_include("free_day_image.h")
+#if !defined(WEBNOTE_CI) && __has_include("free_day_image.h")
 #include "free_day_image.h"
 #define HAVE_FREE_DAY_IMAGE
 #endif
 
 #include <ESP_I2S.h>
 #include <Wire.h>
-#if __has_include("boot_sound.h")
+#if !defined(WEBNOTE_CI) && __has_include("boot_sound.h")
 #include "boot_sound.h"
 #define HAVE_BOOT_SOUND
 #endif
@@ -79,7 +89,113 @@ int partials = 0;
 #define WIFI_SSID2 ""
 #define WIFI_PASS2 ""
 #endif
-const bool hasHotspot = WIFI_SSID2[0] != 0;
+#ifndef SERVER_URL2
+#define SERVER_URL2 ""
+#endif
+// The settings from secrets.h, as kept in the board's flash (loadSettings).
+String wifiSsid, wifiPass, wifiSsid2, wifiPass2, serverUrl, serverUrl2, deviceToken;
+bool hasHotspot = false;
+
+// A build made on the computer stores secrets.h in flash; a wireless build only reads it.
+// Flash is written only when a value changed.
+void loadSettings() {
+  Preferences p;
+#ifndef WEBNOTE_CI
+  p.begin("cfg", false);
+  const char *pairs[][2] = {{"ssid", WIFI_SSID}, {"pass", WIFI_PASS}, {"ssid2", WIFI_SSID2}, {"pass2", WIFI_PASS2},
+                            {"url", SERVER_URL}, {"url2", SERVER_URL2}, {"token", DEVICE_TOKEN}};
+  for (auto &kv : pairs)
+    if (p.getString(kv[0], "") != kv[1]) p.putString(kv[0], kv[1]);
+  p.end();
+#endif
+  p.begin("cfg", true);
+  wifiSsid = p.getString("ssid", "");
+  wifiPass = p.getString("pass", "");
+  wifiSsid2 = p.getString("ssid2", "");
+  wifiPass2 = p.getString("pass2", "");
+  serverUrl = p.getString("url", "");
+  serverUrl2 = p.getString("url2", "");
+  deviceToken = p.getString("token", "");
+  p.end();
+  hasHotspot = wifiSsid2.length() > 0;
+}
+
+// ---- personal pictures and sound ----
+// A build made on the computer has them compiled in (when their .h files exist) and copies
+// them to LittleFS; a wireless build reads them from there into PSRAM when first needed.
+// A file is a 4-byte header (width, height as uint16) and then the data.
+struct Asset {
+  const char *path;
+  const uint8_t *data;
+  uint32_t len;
+  uint16_t w, h;
+  bool tried;
+};
+Asset sleepPic = {"/sleep.bin"}, freeDayPic = {"/freeday.bin"}, bootPcm = {"/boot.pcm"};
+
+bool fsBegin() {
+  static int8_t ok = -1;
+  if (ok < 0) ok = LittleFS.begin(true, "/littlefs", 5, "spiffs");
+  return ok;
+}
+
+// Computer build: use the compiled-in data, and on a cold boot make sure LittleFS has a copy.
+void keepAsset(Asset &a, const uint8_t *data, uint32_t len, uint16_t w, uint16_t h, bool sync) {
+  a = {a.path, data, len, w, h, true};
+  if (!sync || !fsBegin()) return;
+  File f = LittleFS.open(a.path, "r");
+  bool same = f && f.size() == len + 4;
+  if (same) {
+    uint16_t hd[2];
+    f.read((uint8_t *)hd, 4);
+    same = hd[0] == w && hd[1] == h;
+    static uint8_t buf[512];
+    for (uint32_t i = 0; same && i < len; i += sizeof(buf)) {
+      uint32_t n = min((uint32_t)sizeof(buf), len - i);
+      same = f.read(buf, n) == n && !memcmp(buf, data + i, n);
+    }
+  }
+  if (f) f.close();
+  if (same) return;
+  f = LittleFS.open(a.path, "w");
+  uint16_t hd[2] = {w, h};
+  bool ok = f && f.write((uint8_t *)hd, 4) == 4 && f.write(data, len) == len;
+  if (f) f.close();
+  Serial.printf("Assets: saved %s (%u bytes): %s\n", a.path, len, ok ? "ok" : "FAILED");
+}
+
+// Wireless build (or no .h file): the copy in LittleFS, if there is one. data stays null if not.
+Asset &asset(Asset &a) {
+  if (a.tried) return a;
+  a.tried = true;
+  if (!fsBegin() || !LittleFS.exists(a.path)) return a;
+  File f = LittleFS.open(a.path, "r");
+  uint32_t n = f.size();
+  uint16_t hd[2];
+  uint8_t *buf = n > 4 ? (uint8_t *)ps_malloc(n - 4) : nullptr;
+  if (buf && f.read((uint8_t *)hd, 4) == 4 && f.read(buf, n - 4) == n - 4) {
+    a.data = buf;
+    a.len = n - 4;
+    a.w = hd[0];
+    a.h = hd[1];
+  } else if (buf) {
+    free(buf);
+  }
+  f.close();
+  return a;
+}
+
+void setupAssets(bool sync) {
+#ifdef HAVE_SLEEP_IMAGE
+  keepAsset(sleepPic, sleep_image, sizeof(sleep_image), 200, 200, sync);
+#endif
+#ifdef HAVE_FREE_DAY_IMAGE
+  keepAsset(freeDayPic, free_day_image, sizeof(free_day_image), free_day_image_W, free_day_image_H, sync);
+#endif
+#ifdef HAVE_BOOT_SOUND
+  keepAsset(bootPcm, (const uint8_t *)boot_sound, boot_sound_len * 2, 0, 0, sync);
+#endif
+}
 bool onHotspot = false;         // joined the second network rather than the home one
 int lastCode = 200;             // result of the most recent screen fetch
 
@@ -626,12 +742,11 @@ void drawClock(bool full) {
   display.firstPage();
   do {
     display.fillScreen(GxEPD_WHITE);
-#ifdef HAVE_FREE_DAY_IMAGE
-    if (freeDay) { // the picture down the right side, the clock top-left, tomorrow's first event bottom-left
+    if (freeDay && asset(freeDayPic).data) { // the picture down the right side, the clock top-left, tomorrow's first event bottom-left
       webBar = 0;
       drawWeb(199, 0, 62, 90, 180, 6, 5); // top-right corner; reaches the picture's thread, stops short of its arms
       webBar = BAR_H;
-      display.drawBitmap(200 - free_day_image_W, 0, free_day_image, free_day_image_W, free_day_image_H, GxEPD_BLACK);
+      display.drawBitmap(200 - freeDayPic.w, 0, freeDayPic.data, freeDayPic.w, freeDayPic.h, GxEPD_BLACK);
       display.setTextColor(GxEPD_BLACK);
       display.setFont(&FreeSansBold18pt7b);
       display.getTextBounds(hm, 0, 0, &bx, &by, &bw, &bh);
@@ -657,7 +772,6 @@ void drawClock(bool full) {
       }
       continue;
     }
-#endif
     webBar = 0;
     drawWeb(0, 0, 40, 0, 90, 5, 4); // top-left corner
     webBar = BAR_H;
@@ -787,7 +901,8 @@ void pollBootWhileBusy() {
 
 bool connectWiFi() {
   if (WiFi.status() == WL_CONNECTED) return true;
-  Serial.printf("WiFi: connecting to %s\n", WIFI_SSID);
+  if (!wifiSsid.length()) return false; // a wireless build on a board never set up over USB
+  Serial.printf("WiFi: connecting to %s\n", wifiSsid.c_str());
   static bool once = false;
   if (!once) {
     once = true;
@@ -838,9 +953,9 @@ bool connectWiFi() {
       WiFi.config(IPAddress(savedNet[0]), IPAddress(savedNet[1]), IPAddress(savedNet[2]), IPAddress(savedNet[3]));
     else
       WiFi.config(IPAddress((uint32_t)0), IPAddress((uint32_t)0), IPAddress((uint32_t)0)); // ask the router
-    if (hot) WiFi.begin(WIFI_SSID2, WIFI_PASS2);
-    else if (direct) WiFi.begin(WIFI_SSID, WIFI_PASS, apChannel, apBssid);
-    else WiFi.begin(WIFI_SSID, WIFI_PASS);
+    if (hot) WiFi.begin(wifiSsid2.c_str(), wifiPass2.c_str());
+    else if (direct) WiFi.begin(wifiSsid.c_str(), wifiPass.c_str(), apChannel, apBssid);
+    else WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
     unsigned long t0 = millis();
     // 9 s to associate; if associated, up to 35 s for an address before starting over.
     while (WiFi.status() != WL_CONNECTED && millis() - t0 < (associated ? 35000UL : 9000UL)) {
@@ -850,7 +965,7 @@ bool connectWiFi() {
   }
   Serial.printf("WiFi: join took %lu ms, %d attempts, last disconnect reason %d\n", millis() - start,
                 joinAttempts, lastDiscReason);
-  onHotspot = hasHotspot && WiFi.status() == WL_CONNECTED && WiFi.SSID() == WIFI_SSID2;
+  onHotspot = hasHotspot && WiFi.status() == WL_CONNECTED && WiFi.SSID() == wifiSsid2;
   // Only the home network's details are remembered; a phone hotspot changes them often.
   if (WiFi.status() == WL_CONNECTED && WiFi.BSSID() && !onHotspot) {
     uint8_t ch = WiFi.channel();
@@ -890,11 +1005,7 @@ const unsigned long FRESH_MS = 30000; // a cached screen younger than this is no
 
 // Optional second server address (secrets.h), used on the phone hotspot, where the home
 // address cannot be reached. It is an https:// address on the public internet.
-#ifndef SERVER_URL2
-#define SERVER_URL2 ""
-#endif
-
-String serverBase() { return (onHotspot && SERVER_URL2[0]) ? SERVER_URL2 : SERVER_URL; }
+String serverBase() { return (onHotspot && serverUrl2.length()) ? serverUrl2 : serverUrl; }
 
 // Starts a request to the server. For https the server's certificate is checked against the
 // Let's Encrypt roots, so the device token is never sent to an impostor.
@@ -1018,6 +1129,7 @@ bool drawCached(int i) {
 
 // Fetches screen i into the cache. Returns the HTTP code (0 = no WiFi, <0 = no server,
 // -100 = reply was not JSON). `changed` says whether the reply differs from the cached one.
+void updateWorks();
 int fetchScreen(int i, bool &changed) {
   changed = false;
   if (!connectWiFi()) return 0;
@@ -1039,7 +1151,7 @@ int fetchScreen(int i, bool &changed) {
     http.setConnectTimeout(3000);
     http.setTimeout(4000);
     httpBegin(http, PATHS[i]);
-    http.addHeader("X-Device-Token", DEVICE_TOKEN);
+    http.addHeader("X-Device-Token", deviceToken);
     // Battery reading and whether a computer is on the USB cable, for the server log.
     http.addHeader("X-Battery-Mv", String(batteryMv()));
     http.addHeader("X-Usb-Host", usbHostPresent() ? "1" : "0");
@@ -1055,6 +1167,7 @@ int fetchScreen(int i, bool &changed) {
   if (code != 200) return code;
   JsonDocument doc;
   if (deserializeJson(doc, payload)) return -100;
+  updateWorks();
   changed = payload != cacheRaw[i];
   if (i >= TODOS && i < NUM_SCREENS && (changed || !rtcCache[i - TODOS][0])) {
     if (payload.length() < (unsigned)RTC_CACHE_LEN) strcpy(rtcCache[i - TODOS], payload.c_str());
@@ -1074,7 +1187,7 @@ bool fetchNextEvents(unsigned long budgetMs) {
     http.setConnectTimeout(3000);
     http.setTimeout(9000); // the calendar lookup behind this can be slow
     httpBegin(http, "/v1/next");
-    http.addHeader("X-Device-Token", DEVICE_TOKEN);
+    http.addHeader("X-Device-Token", deviceToken);
     int code = http.GET();
     String payload = code == 200 ? http.getString() : "";
     http.end();
@@ -1109,7 +1222,7 @@ void toggleHabit(int idx) {
     http.setConnectTimeout(3000);
     http.setTimeout(12000); // the server waits on Notion, which can take a few seconds
     httpBegin(http, "/v1/habits/toggle?i=" + String(idx));
-    http.addHeader("X-Device-Token", DEVICE_TOKEN);
+    http.addHeader("X-Device-Token", deviceToken);
     code = http.POST("");
     payload = code == 200 ? http.getString() : "";
     http.end();
@@ -1146,7 +1259,7 @@ void completeTodo(int idx) {
     http.setConnectTimeout(3000);
     http.setTimeout(12000); // the server waits on Notion
     httpBegin(http, "/v1/todos/" + id + (undo ? "/done?undo=1" : "/done"));
-    http.addHeader("X-Device-Token", DEVICE_TOKEN);
+    http.addHeader("X-Device-Token", deviceToken);
     code = http.POST("");
     http.end();
     Serial.printf("POST todo done %d -> %d\n", idx, code);
@@ -1163,7 +1276,8 @@ void completeTodo(int idx) {
 }
 
 void drawFetchError(int code) {
-  if (code == 0) drawMessage("No WiFi", String("Could not join ") + WIFI_SSID + ". Check secrets.h. 2.4 GHz only.");
+  if (code == 0) drawMessage("No WiFi", wifiSsid.length() ? "Could not join " + wifiSsid + ". Check secrets.h. 2.4 GHz only."
+                                                     : String("No WiFi settings. Flash once over USB."));
   else if (code == -100) drawMessage("Bad reply", "Server reply was not JSON.");
   else if (code < 0) drawMessage("No server", String("Cannot reach ") + serverBase() + ". Is it running? Firewall?");
   else drawMessage("Server error", code == 401 ? "Device token rejected." : "HTTP " + String(code));
@@ -1193,6 +1307,111 @@ void refreshScreen(int i, bool forceDraw) {
   }
 }
 
+// ---- updates ----
+// GitHub builds the firmware on every push that changes it and numbers each build
+// (FW_VERSION); the server passes on the newest (/v1/firmware). When it is newer than this
+// one and the battery can take it, the board downloads it into its other app slot, checks
+// it, and restarts into it. A new version that has not reached the server after 3 restarts
+// (crashes count, sleep wakes do not) is rolled back, and that version is not tried again.
+RTC_DATA_ATTR time_t updateCheckedAt = 0;
+const time_t UPDATE_EVERY_S = 6 * 3600;
+
+void updateBootCheck(bool restart) {
+  Preferences p;
+  p.begin("ota", false);
+  if (!restart || !p.getUChar("trial", 0)) {
+    p.end();
+    return;
+  }
+  uint8_t boots = p.getUChar("boots", 0) + 1;
+  p.putUChar("boots", boots);
+  if (boots <= 3) {
+    p.end();
+    return;
+  }
+  String prev = p.getString("prev", "");
+  p.putUInt("bad", FW_VERSION);
+  p.putUChar("trial", 0);
+  p.end();
+  const esp_partition_t *part =
+      esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, prev.c_str());
+  Serial.printf("Update: v%d never reached the server, going back to %s\n", FW_VERSION, prev.c_str());
+  if (part && esp_ota_set_boot_partition(part) == ESP_OK) ESP.restart();
+}
+
+// A screen came from the server: a version on trial has proved itself.
+void updateWorks() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  Preferences p;
+  p.begin("ota", false);
+  if (p.getUChar("trial", 0)) {
+    p.putUChar("trial", 0);
+    p.putUChar("boots", 0);
+    Serial.printf("Update: v%d works\n", FW_VERSION);
+  }
+  p.end();
+}
+
+bool downloadUpdate(uint32_t size, const String &md5) {
+  HTTPClient http;
+  if (!httpBegin(http, "/v1/firmware.bin")) return false;
+  http.setTimeout(20000);
+  http.addHeader("X-Device-Token", deviceToken);
+  int code = http.GET();
+  bool ok = false;
+  if (code == 200 && Update.begin(size)) {
+    if (md5.length() == 32) Update.setMD5(md5.c_str());
+    size_t got = Update.writeStream(*http.getStreamPtr());
+    ok = got == size && Update.end(); // end() checks the MD5 and that the image is valid
+    if (!ok) {
+      Serial.printf("Update: got %u of %u bytes, error %u\n", (unsigned)got, size, Update.getError());
+      Update.abort();
+    }
+  }
+  http.end();
+  return ok;
+}
+
+void checkForUpdate() {
+  time_t now = time(nullptr);
+  if (!timeValid() || (updateCheckedAt && now - updateCheckedAt < UPDATE_EVERY_S)) return;
+  if (!usbHostPresent() && batteryPct(batteryMv()) < 50) return; // a slow download on a low battery
+  updateCheckedAt = now;
+  HTTPClient http;
+  if (!httpBegin(http, "/v1/firmware")) return;
+  http.addHeader("X-Device-Token", deviceToken);
+  int code = http.GET();
+  String body = code == 200 ? http.getString() : "";
+  http.end();
+  JsonDocument doc;
+  if (code != 200 || deserializeJson(doc, body)) return;
+  uint32_t ver = doc["version"] | 0, size = doc["size"] | 0;
+  String md5 = doc["md5"] | "";
+  Preferences p;
+  p.begin("ota", true);
+  uint32_t bad = p.getUInt("bad", 0);
+  p.end();
+  Serial.printf("Update: running v%d, server has v%u\n", FW_VERSION, ver);
+  if (ver <= FW_VERSION || ver == bad || !size) return;
+  drawMessage("Updating", "New firmware (v" + String(ver) + "). About a minute. Keep it near WiFi.");
+  if (!downloadUpdate(size, md5)) {
+    drawMessage("Update failed", "Keeping this version. It will try again later.");
+    delay(2500);
+    if (!drawCached(current)) drawClock(true);
+    return;
+  }
+  p.begin("ota", false);
+  p.putUChar("trial", 1);
+  p.putUChar("boots", 0);
+  p.putString("prev", esp_ota_get_running_partition()->label);
+  p.end();
+  drawMessage("Updated", "Now on v" + String(ver) + ". Restarting...");
+  delay(800);
+  ESP.restart();
+}
+
 // Fetches every screen. The one showing is done first so it appears soonest.
 void refreshAll(bool forceDraw) {
   lastFetch = millis();
@@ -1208,6 +1427,7 @@ void refreshAll(bool forceDraw) {
   // The home screen redraws itself when its events change. Right after a WiFi join the
   // first request can fail, so this one gets a few seconds of retries.
   if (WiFi.status() == WL_CONNECTED && lastCode > 0) fetchNextEvents(6000);
+  if (lastCode == 200) checkForUpdate();
 }
 
 // ---- sleep ----
@@ -1221,10 +1441,11 @@ void drawSleepScreen() {
   display.firstPage();
   do {
     display.fillScreen(GxEPD_WHITE);
-#ifdef HAVE_SLEEP_IMAGE
-    display.drawBitmap(0, 0, sleep_image, 200, 200, GxEPD_BLACK); // full-screen picture, no text
-#else
-    // No personal picture built in: draw a web and a dozing spider instead.
+    if (asset(sleepPic).data) {
+      display.drawBitmap(0, 0, sleepPic.data, 200, 200, GxEPD_BLACK); // full-screen picture, no text
+      continue;
+    }
+    // No personal picture: draw a web and a dozing spider instead.
     webBar = 0;
     drawWeb(0, 0, 150, 0, 90, 6, 6);
     webBar = BAR_H;
@@ -1239,7 +1460,6 @@ void drawSleepScreen() {
     display.print("Z");
     display.setCursor(184, 28);
     display.print("Z");
-#endif
   } while (display.nextPage());
   display.hibernate();
 }
@@ -1461,15 +1681,16 @@ uint16_t audioBegin(bool mic) {
   return (uint16_t)(hi << 8 | lo);
 }
 
-#ifdef HAVE_BOOT_SOUND
 // Plays the boot sound in the background, then switches the amplifier and codec off again.
 void bootSoundTask(void *) {
   digitalWrite(AUDIO_PA, HIGH);
   delay(20);
   static int16_t chunk[256];
-  for (uint32_t i = 0; i < boot_sound_len; i += 256) {
-    uint32_t n = min((uint32_t)256, boot_sound_len - i);
-    memcpy_P(chunk, boot_sound + i, n * 2);
+  const int16_t *pcm = (const int16_t *)bootPcm.data;
+  uint32_t samples = bootPcm.len / 2;
+  for (uint32_t i = 0; i < samples; i += 256) {
+    uint32_t n = min((uint32_t)256, samples - i);
+    memcpy(chunk, pcm + i, n * 2);
     i2s.write((uint8_t *)chunk, n * 2);
   }
   memset(chunk, 0, sizeof(chunk)); // a little silence so the tail is not cut off
@@ -1481,7 +1702,6 @@ void bootSoundTask(void *) {
   audioBusy = false;
   vTaskDelete(NULL);
 }
-#endif
 
 // ---- voice notes ----
 // Hold BOOT on the home screen: the screen says "Recording" and the microphone records for as
@@ -1537,7 +1757,7 @@ void playReply(const char *id, uint32_t len) {
   HTTPClient http;
   http.setConnectTimeout(4000);
   httpBegin(http, String("/v1/say/") + id);
-  http.addHeader("X-Device-Token", DEVICE_TOKEN);
+  http.addHeader("X-Device-Token", deviceToken);
   int code = http.GET();
   if (code == 200) {
     WiFiClient *s = http.getStreamPtr();
@@ -1652,7 +1872,7 @@ void voiceNote() {
       }
       http.setReuse(false); // close after this request; the next voice note opens a fresh connection
       http.setTimeout(45000); // speech to text on the laptop takes a few seconds
-      http.addHeader("X-Device-Token", DEVICE_TOKEN);
+      http.addHeader("X-Device-Token", deviceToken);
       http.addHeader("Content-Type", "audio/wav");
       http.addHeader("X-Voice", String(ms) + " ms, peak " + String(peak));
       unsigned long t0 = millis();
@@ -1721,6 +1941,12 @@ void setup() {
   // program once the USB buffer fills and nothing on the computer is reading it.
   Serial.setTxTimeoutMs(0);
 
+  // A new version that keeps failing goes back to the previous one (see "updates").
+  updateBootCheck(esp_reset_reason() != ESP_RST_DEEPSLEEP);
+  loadSettings();
+  setupAssets(!fromNap); // a cold boot also checks LittleFS has the pictures and sound
+  bootInfo += " v" + String(FW_VERSION);
+
   // Minute tick of the clock: redraw and go straight back to sleep. No sound, no WiFi.
   if (fromNap && wake == ESP_SLEEP_WAKEUP_TIMER) clockTick();
 
@@ -1732,18 +1958,16 @@ void setup() {
     sleepKind = 0;
   }
 
-#ifdef HAVE_BOOT_SOUND
   // Start the boot sound first so it plays while the screen and WiFi come up. Not after a
   // clock nap: the clock looked awake, so a button press there is not a "boot".
   // a = codec chip ID as read over I2C (8311 expected, 0 = codec did not answer).
-  if (!fromNap) {
+  if (!fromNap && asset(bootPcm).data) {
     uint16_t chip = audioBegin(false);
     bootInfo += " a" + String(chip, HEX);
     audioBusy = chip != 0;
     if (chip) xTaskCreate(bootSoundTask, "bootsound", 4096, NULL, 1, NULL);
     else digitalWrite(AUDIO_PWR, HIGH);
   }
-#endif
 
   if (!fromNap) delay(1500); // give USB serial time to attach so early logs are visible
   Serial.println("\nWEBNOTE boot");
