@@ -260,9 +260,12 @@ class Screen(Gfx):
         super().__init__()
         self.web_bar = BAR_H
         self.strike = False
+        self.measure = False
 
     # helpers from main.cpp
     def print_line(self, line, x, y):
+        if self.measure:
+            return
         self.set_cursor(x, y)
         self.print(line)
         if self.strike:
@@ -270,8 +273,18 @@ class Screen(Gfx):
             self.hline(x, y - 4, bw + 2, BLACK)
 
     def draw_wrapped(self, text, x, y, max_w, line_h, max_lines):
-        line, lines, start = "", 0, 0
+        line, lines, start, line_start = "", 0, 0, 0
         while start <= len(text) and lines < max_lines and y < 200:
+            if lines == max_lines - 1:  # last line allowed: the rest, cut with "..." if too long
+                rest = text[line_start:].strip()
+                _, _, bw, _ = self.text_bounds(rest, 0, 0)
+                if bw > max_w:
+                    _, _, ew, _ = self.text_bounds("...", 0, 0)
+                    rest = self.fit_text(rest, max_w - ew).strip() + "..."
+                if rest:
+                    self.print_line(rest, x, y)
+                    y += line_h
+                return y
             space = text.find(" ", start)
             if space < 0:
                 space = len(text)
@@ -283,6 +296,7 @@ class Screen(Gfx):
                 y += line_h
                 lines += 1
                 line = word
+                line_start = start
             else:
                 line = trial
             start = space + 1
@@ -352,7 +366,33 @@ class Screen(Gfx):
         self.print(text)
 
     # screens
-    def draw_screen(self, title, body, items, battery=-1, done=(), sel=-1):
+    def page_todos(self, body, items):
+        """Port of pageTodos: the index of each page's first item, then len(items)."""
+        self.set_font(SANS9)
+        self.measure = True
+        top = 50
+        if body:
+            top = self.draw_wrapped(body, 6, top, 172, 19, 2) + 4
+        starts, y = [], 197
+        for n, item in enumerate(items):
+            lines = (self.draw_wrapped(item, 18, 0, 178, 19, 2) + 18) // 19
+            if y + (lines - 1) * 19 > 196:
+                starts.append(n)
+                y = top
+            y += lines * 19 + 3
+        self.measure = False
+        return (starts or [0]) + [len(items)]
+
+    def draw_todos(self, items, page, battery=-1, done=(), sel=-1):
+        """The to-do screen as drawCached draws it: one page, "n/m" in the title."""
+        starts = self.page_todos("", items)
+        pages = len(starts) - 1
+        if sel >= 0:
+            page = max(p for p in range(pages) if starts[p] <= sel)
+        title = "To-dos" + (f" {page + 1}/{pages}" if pages > 1 else "")
+        self.draw_screen(title, "", items, battery, done, sel, first=starts[page], end=starts[page + 1])
+
+    def draw_screen(self, title, body, items, battery=-1, done=(), sel=-1, first=0, end=1000):
         self.fill_screen(WHITE)
         self.fill_rect(0, 0, 200, BAR_H, BLACK)
         self.draw_spider(13, 12, 1, WHITE)
@@ -372,7 +412,9 @@ class Screen(Gfx):
         if body:
             y = self.draw_wrapped(body, 6, y, 172, 19, 2 if items else 8) + 4
         for idx, item in enumerate(items):
-            if y > 196:
+            if idx < first:
+                continue
+            if idx >= end or y > 196:
                 break
             is_done, selected = idx in done, idx == sel
             y0 = y
@@ -663,10 +705,13 @@ def screens():
         lambda s: s.draw_clock(now, free, 82, free_day_image=(None, 122, 200)))
     add("home_no_picture", "Home: free day, no picture built in", lambda s: s.draw_clock(now, [], 82))
 
-    todos = ["Call the dentist (Mon)", "Return library books", "Plan weekend trip", "Buy birthday card"]
-    body = "3 open, 1 done today"
-    add("todos", "To-dos", lambda s: s.draw_screen("To-dos", body, todos, battery=82, done={3}))
-    add("todos_cursor", "To-dos: cursor (hold BOOT)", lambda s: s.draw_screen("To-dos", body, todos, battery=82, done={3}, sel=1))
+    todos = ["* Settle advisor role w/ board (Fri)", "Call the dentist (Mon)", "* Pick Day 1 icebreaker for welcome",
+             "Return library books", "Plan weekend trip w/ Sam and Alex", "* Prep MC speaking parts (Sat)",
+             "Email Prof. Lee re: lab report", "Buy birthday card"]
+    done = {7}
+    add("todos", "To-dos: page 1 (BOOT: next page)", lambda s: s.draw_todos(todos, 0, battery=82, done=done))
+    add("todos_page2", "To-dos: page 2", lambda s: s.draw_todos(todos, 1, battery=82, done=done))
+    add("todos_cursor", "To-dos: cursor (hold BOOT)", lambda s: s.draw_todos(todos, 0, battery=82, done=done, sel=1))
 
     days = [{"d": "Fri", "s": "10:00 Design review", "n": 2}, {"d": "Sat", "s": "9:00 Gym", "n": 0},
             {"d": "Sun", "s": "-", "n": 0}, {"d": "Mon", "s": "8:30 Dentist", "n": 1},

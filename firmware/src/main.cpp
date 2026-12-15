@@ -57,6 +57,13 @@ int habitPage = 0;            // which habit's month the habits screen shows
 int habitN = 0;               // habits on the habits screen as last drawn
 int todoSel = -1;             // to-do the cursor is on (-1 = no cursor)
 int todoN = 0;                // to-dos on the to-do screen as last drawn
+// The to-do list is paged: BOOT shows the next page, and after the last one the next screen.
+// A to-do takes one or two lines, so a page holds as many as fit (worked out per draw).
+const int TODO_PAGES_MAX = 24;
+int todoPage = 0;             // page of the to-do list on screen
+int todoPages = 1;            // pages the list needs
+int todoStart[TODO_PAGES_MAX + 1]; // first item of each page; todoStart[todoPages] = todoN
+int itemFirst = 0, itemEnd = 1000; // which list items drawScreen draws (set per draw)
 uint32_t itemDone = 0;        // bit i set = list item i is drawn crossed off (set per draw)
 int itemSel = -1;             // which list item drawScreen marks with the cursor (set per draw)
 int current = 0;
@@ -77,8 +84,10 @@ int lastCode = 200;             // result of the most recent screen fetch
 // Prints `text` word-wrapped inside [x, x+maxW], starting at baseline y.
 // Returns the baseline for the next line. Stops at maxLines or the screen bottom.
 bool strikeText = false; // drawWrapped draws a line through the text (a finished to-do)
+bool measureOnly = false; // drawWrapped only works out where the lines would go, drawing nothing
 
 void printLine(const String &line, int x, int y) {
+  if (measureOnly) return;
   display.setCursor(x, y);
   display.print(line);
   if (!strikeText) return;
@@ -88,12 +97,30 @@ void printLine(const String &line, int x, int y) {
   display.drawFastHLine(x, y - 4, bw + 2, GxEPD_BLACK);
 }
 
+String fitText(String s, int maxW);
+
 int drawWrapped(const String &text, int x, int y, int maxW, int lineH, int maxLines) {
   String line;
-  int lines = 0, start = 0;
+  int lines = 0, start = 0, lineStart = 0;
   int16_t bx, by;
   uint16_t bw, bh;
   while (start <= (int)text.length() && lines < maxLines && y < 200) {
+    if (lines == maxLines - 1) { // last line allowed: the rest of the text, cut with "..." if too long
+      String rest = text.substring(lineStart);
+      rest.trim();
+      display.getTextBounds(rest, 0, 0, &bx, &by, &bw, &bh);
+      if (bw > maxW) {
+        display.getTextBounds("...", 0, 0, &bx, &by, &bw, &bh);
+        rest = fitText(rest, maxW - bw);
+        rest.trim();
+        rest += "...";
+      }
+      if (rest.length()) {
+        printLine(rest, x, y);
+        y += lineH;
+      }
+      return y;
+    }
     int space = text.indexOf(' ', start);
     if (space < 0) space = text.length();
     String word = text.substring(start, space);
@@ -104,6 +131,7 @@ int drawWrapped(const String &text, int x, int y, int maxW, int lineH, int maxLi
       y += lineH;
       lines++;
       line = word;
+      lineStart = start;
     } else {
       line = trial;
     }
@@ -222,11 +250,12 @@ void drawScreen(const String &title, const String &body, JsonArrayConst items) {
     display.setFont(&FreeSans9pt7b);
     int y = 50;
     if (body.length()) y = drawWrapped(body, 6, y, 172, 19, items.size() ? 2 : 8) + 4;
-    int idx = 0;
+    int idx = -1;
     for (JsonVariantConst item : items) {
-      if (y > 196) break;
+      if (++idx < itemFirst) continue; // on an earlier page
+      if (idx >= itemEnd || y > 196) break;
       bool done = itemDone & (1UL << idx);
-      bool selected = idx++ == itemSel;
+      bool selected = idx == itemSel;
       int y0 = y;
       if (selected) { // cursor: an arrow instead of the bullet, and a box around the item
         display.fillTriangle(3, y - 12, 3, y, 13, y - 6, GxEPD_BLACK);
@@ -255,8 +284,32 @@ void drawScreen(const String &title, const String &body, JsonArrayConst items) {
   display.hibernate();
 }
 
-String fitText(String s, int maxW);
 bool timeValid();
+
+// Splits the to-do list into pages, the way drawScreen will lay it out: from the first
+// baseline below the body, each item one or two lines of 19 px plus a 3 px gap, and an item
+// only on a page where all of its lines fit above the bottom edge.
+void pageTodos(const String &body, JsonArrayConst items) {
+  display.setFont(&FreeSans9pt7b);
+  measureOnly = true;
+  int top = 50;
+  if (body.length()) top = drawWrapped(body, 6, top, 172, 19, 2) + 4;
+  todoPages = 0;
+  int y = 196 + 1; // forces a new page at the first item
+  int n = 0;
+  for (JsonVariantConst item : items) {
+    int lines = (drawWrapped(item.as<String>(), 18, 0, 178, 19, 2) + 18) / 19; // baseline 0: no bottom cut
+    if (y + (lines - 1) * 19 > 196 && todoPages < TODO_PAGES_MAX) {
+      todoStart[todoPages++] = n;
+      y = top;
+    }
+    y += lines * 19 + 3;
+    n++;
+  }
+  measureOnly = false;
+  if (todoPages == 0) todoStart[todoPages++] = 0;
+  todoStart[todoPages] = n;
+}
 
 // Shared title bar for the week and habit screens: spider, title, a short note on the right
 // and a small corner web.
@@ -916,16 +969,27 @@ bool drawCached(int i) {
     return true;
   }
   showBattery = true;
+  String title = doc["title"] | "WEBNOTE";
   if (i == TODOS) {
-    todoN = min((int)doc["todos"].size(), (int)doc["items"].size());
+    JsonArrayConst items = doc["items"].as<JsonArrayConst>();
+    todoN = min((int)doc["ids"].size(), (int)items.size());
     if (todoSel >= todoN) todoSel = todoN - 1; // after ticking the last one, stay on the new last (or none)
-    for (int k = 0; k < todoN; k++)
-      if (doc["todos"][k]["done"] | false) itemDone |= 1UL << k;
+    for (int k = max(0, todoN - (int)(doc["done"] | 0)); k < todoN && k < 32; k++)
+      itemDone |= 1UL << k; // the last "done" items are the ones finished today
+    pageTodos(doc["body"] | "", items);
+    if (todoSel >= 0) // the page follows the cursor
+      for (todoPage = 0; todoPage + 1 < todoPages && todoStart[todoPage + 1] <= todoSel;) todoPage++;
+    if (todoPage >= todoPages) todoPage = todoPages - 1;
+    itemFirst = todoStart[todoPage];
+    itemEnd = todoStart[todoPage + 1];
+    if (todoPages > 1) title += " " + String(todoPage + 1) + "/" + String(todoPages);
   }
   itemSel = i == TODOS ? todoSel : -1;
-  drawScreen(doc["title"] | "WEBNOTE", doc["body"] | "", doc["items"].as<JsonArrayConst>());
+  drawScreen(title, doc["body"] | "", doc["items"].as<JsonArrayConst>());
   itemSel = -1;
   itemDone = 0;
+  itemFirst = 0;
+  itemEnd = 1000;
   Serial.printf("draw %d: %lu ms\n", i, millis() - t0);
   return true;
 }
@@ -1051,8 +1115,8 @@ void completeTodo(int idx) {
   String id;
   bool undo = false;
   if (!deserializeJson(doc, cacheRaw[TODOS])) {
-    id = doc["todos"][idx]["id"].as<String>();
-    undo = doc["todos"][idx]["done"] | false;
+    id = doc["ids"][idx].as<String>();
+    undo = idx >= (int)doc["items"].size() - (int)(doc["done"] | 0); // a crossed-off one: open it again
   }
   int code = 0;
   if (id.length() && id != "null" && connectWiFi()) {
@@ -1719,9 +1783,10 @@ void loop() {
           return;
         }
       }
-      // The to-do screen also uses a long press: the first one brings up a cursor, then a
-      // short press moves it down (past the last line it goes away) and a long press marks
-      // that to-do done or open again. On the habits screen a long press ticks or unticks
+      // The to-do screen also uses a long press: the first one brings up a cursor on the top
+      // to-do of the page, then a short press moves it down (on to the next page, and past the
+      // last to-do it goes away) and a long press marks that to-do done or open again. Without
+      // the cursor, a short press shows the next page of to-dos, then the next screen. On the habits screen a long press ticks or unticks
       // today for the habit shown, and a short press goes to the next habit's month.
       int none = -1;
       int *sel = current == TODOS ? &todoSel : &none;
@@ -1738,7 +1803,7 @@ void loop() {
         if (current == HABITS) {
           toggleHabit(habitPage);
         } else if (*sel < 0) {
-          *sel = 0;
+          *sel = todoStart[todoPage];
           drawCached(current);
         } else {
           completeTodo(todoSel);
@@ -1747,11 +1812,16 @@ void loop() {
       } else if (current == TODOS && count > 0 && *sel >= 0) {
         *sel = *sel + 1 < count ? *sel + 1 : -1;
         drawCached(current);
+      } else if (current == TODOS && todoPage + 1 < todoPages) {
+        todoPage++;
+        drawCached(TODOS);
+        while (digitalRead(BTN_BOOT) == LOW) delay(10);
       } else if (current == HABITS && habitPage + 1 < habitN) {
         habitPage++;
         drawCached(HABITS);
       } else {
         habitPage = 0;
+        todoPage = 0;
         // Next screen. Act on press, not release, and draw from the cache before touching the network.
         current = (current + 1) % NUM_SCREENS;
         Serial.printf("Button: screen %d\n", current);

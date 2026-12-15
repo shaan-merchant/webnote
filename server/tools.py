@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import gcal
 import notion
+import screen
 
 TZ = ZoneInfo(os.getenv("WEBNOTE_TZ", "America/Los_Angeles"))
 DB_PATH = os.getenv("WEBNOTE_DB", str(Path(__file__).parent / "webnote.db"))
@@ -170,6 +171,16 @@ def complete_todo(inp: dict, ctx: dict | None = None) -> dict:
     if cur.rowcount == 0:
         raise ValueError(f"No to-do with id {inp['todo_id']}. Call list_todos to get valid ids.")
     return {"todo_id": int(inp["todo_id"]), "done": True}
+
+
+def resolve_todo_id(handle: str) -> str:
+    """The full to-do id for the device's short id (screen.short_id). Full ids pass through."""
+    if not notion.enabled() or len(handle) > 8:
+        return handle
+    for t in notion._all_todos():
+        if screen.short_id(t["id"]) == handle:
+            return t["id"]
+    raise ValueError(f"No to-do with id {handle}.")
 
 
 def set_todo_done(todo_id, done: bool) -> None:

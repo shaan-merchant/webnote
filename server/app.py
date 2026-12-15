@@ -29,6 +29,7 @@ import gcal  # noqa: E402
 import habits  # noqa: E402
 import notion  # noqa: E402
 import screen  # noqa: E402
+import shorten  # noqa: E402
 import spotify  # noqa: E402
 import stt  # noqa: E402
 import tools  # noqa: E402
@@ -113,22 +114,26 @@ def notes(limit: int = 5):
 
 @app.get("/v1/todos", dependencies=[Depends(device)])
 def todos():
-    # Open to-dos first; what was finished today fills the lines left over, crossed off
-    # on the device (where it can be unticked again).
-    open_items = tools.list_todos()
-    done_today = tools.todos_done_today()
-    shown = open_items[: screen.ITEMS_MAX]
-    shown += done_today[::-1][: screen.ITEMS_MAX - len(shown)]  # latest finished first
-    lines = [screen.todo_line(t) for t in shown]
-    body = f"{len(open_items)} open" + (f", top {screen.ITEMS_MAX} shown" if len(open_items) > screen.ITEMS_MAX else "")
-    if done_today:
-        body += f", {len(done_today)} done today"
-    return screen.make("todos", "To-dos", body, lines, todos=[{"id": t["id"], "done": t["done"]} for t in shown])
+    # Open to-dos first, then what was finished today, crossed off (the device can untick
+    # them). The device pages through the list with BOOT; each to-do may take two lines.
+    # Kept compact for the device's sleep memory: "ids" holds each line's short id, and the
+    # last "done" lines are the finished ones.
+    open_items = tools.list_todos()[: screen.TODOS_OPEN_MAX]
+    done_today = tools.todos_done_today()[::-1][: screen.TODOS_DONE_MAX]  # latest finished first
+    shown = open_items + done_today
+    short = shorten.labels([t["text"] for t in shown])
+    lines = [screen.todo_line(t, short.get(t["text"])) for t in shown]
+    body = "" if shown else "Nothing open. Hold BOOT on the clock to add one."
+    return screen.make(
+        "todos", "To-dos", body, lines, item_max=screen.TODO_ITEM_MAX, items_max=len(lines),
+        ids=[screen.short_id(t["id"]) for t in shown], done=len(done_today),
+    )
 
 
 @app.post("/v1/todos/{todo_id}/done", dependencies=[Depends(device)])
 def todo_done(todo_id: str, undo: int = 0):
     try:
+        todo_id = tools.resolve_todo_id(todo_id)
         tools.set_todo_done(todo_id, not undo)
         return {"todo_id": todo_id, "done": not undo}
     except ValueError as e:
