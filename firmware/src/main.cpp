@@ -1007,7 +1007,9 @@ unsigned long cacheAt[NUM_SCREENS];
 // they can be shown at once, before WiFi is back.
 const int RTC_CACHE_LEN = 1536;
 RTC_DATA_ATTR char rtcCache[3][RTC_CACHE_LEN]; // [0] = to-dos, [1] = week, [2] = habits; empty string = none
-const unsigned long FRESH_MS = 30000; // a cached screen younger than this is not re-fetched on a press
+// A cached screen younger than this is not re-fetched on a press. Every fetch over https
+// costs a second or more, so pages come from the cache; refreshAll keeps it current.
+const unsigned long FRESH_MS = REFRESH_MS;
 
 // Optional second server address (secrets.h), used on the phone hotspot, where the home
 // address cannot be reached. It is an https:// address on the public internet.
