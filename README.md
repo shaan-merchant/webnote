@@ -108,7 +108,8 @@ python -m piper.download_voices --download-dir ~/.webnote/piper en_US-lessac-med
 
 **Firmware:** copy `firmware/src/secrets.h.example` to `secrets.h` and fill it in, then build
 with the Arduino IDE or `arduino-cli` (board: ESP32S3 Dev Module, PSRAM: OPI), or with
-PlatformIO using `platformio.ini`. Optional images and the boot sound are generated with
+PlatformIO using `platformio.ini`. On Windows, `firmware/flash.ps1` (right-click, Run with
+PowerShell) pulls the latest code, builds and flashes in one step. Optional images and the boot sound are generated with
 the scripts in `firmware/tools/` and are not included.
 
 ## Running in the cloud (Railway)
