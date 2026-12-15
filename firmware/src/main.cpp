@@ -464,13 +464,19 @@ void drawHabits(JsonDocument &doc) {
   partials = (partials + 1) % 10;
   if (full) display.setFullWindow(); else display.setPartialWindow(0, 0, 200, 200);
   display.firstPage();
-  // A name too long for the title bar beside the month gets its own line under the bar, and
+  // A name too long for the title bar gets its own line under the bar, and
   // the calendar moves down; in a month that spans six weeks its squares shrink to fit.
   String name = h["n"] | "Habit", month = doc["month"] | "";
   int16_t bx, by;
   uint16_t bw, bh;
   display.setFont(&FreeSansBold9pt7b);
-  display.getTextBounds(name + "  " + month, 0, 0, &bx, &by, &bw, &bh);
+  // The month is dropped first; only a name that is too long by itself moves down.
+  String title = name + "  " + month;
+  display.getTextBounds(title, 0, 0, &bx, &by, &bw, &bh);
+  if (28 + bw > 140) {
+    title = name;
+    display.getTextBounds(title, 0, 0, &bx, &by, &bw, &bh);
+  }
   bool ownLine = 28 + bw > 140;
   int top = ownLine ? 20 : 0;
   int rows = (first + dim + 6) / 7;
@@ -478,7 +484,7 @@ void drawHabits(JsonDocument &doc) {
   int sq = min(20, pitch - 3);
   do {
     display.fillScreen(GxEPD_WHITE);
-    drawTitleBar(ownLine ? month : name + "  " + month, String(pct) + "%");
+    drawTitleBar(ownLine ? month : title, String(pct) + "%");
 
     display.setTextColor(GxEPD_BLACK);
     if (ownLine) {
@@ -527,7 +533,7 @@ void drawWeek(JsonDocument &doc) {
   display.firstPage();
   do {
     display.fillScreen(GxEPD_WHITE);
-    drawTitleBar(doc["title"] | "This week", doc["range"] | "");
+    drawTitleBar(doc["title"] | "This week", "");
     int k = 0;
     for (JsonObjectConst d : days) {
       if (k >= 7) break;
