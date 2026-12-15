@@ -64,6 +64,8 @@ int todoPage = 0;             // page of the to-do list on screen
 int todoPages = 1;            // pages the list needs
 int todoStart[TODO_PAGES_MAX + 1]; // first item of each page; todoStart[todoPages] = todoN
 int itemFirst = 0, itemEnd = 1000; // which list items drawScreen draws (set per draw)
+const int TODO_LINES = 4;     // a to-do wraps onto up to this many lines, so it shows in full
+int itemLines = 2;            // lines per list item in drawScreen (set per draw)
 uint32_t itemDone = 0;        // bit i set = list item i is drawn crossed off (set per draw)
 int itemSel = -1;             // which list item drawScreen marks with the cursor (set per draw)
 int current = 0;
@@ -269,7 +271,7 @@ void drawScreen(const String &title, const String &body, JsonArrayConst items) {
         display.fillTriangle(4, y - 6, 8, y - 2, 12, y - 6, GxEPD_BLACK);
       }
       strikeText = done;
-      y = drawWrapped(item.as<String>(), 18, y, 178, 19, 2);
+      y = drawWrapped(item.as<String>(), 18, y, 178, 19, itemLines);
       strikeText = false;
       if (selected) display.drawRect(0, y0 - 15, 200, y - y0 + 1, GxEPD_BLACK);
       y += 3;
@@ -287,8 +289,8 @@ void drawScreen(const String &title, const String &body, JsonArrayConst items) {
 bool timeValid();
 
 // Splits the to-do list into pages, the way drawScreen will lay it out: from the first
-// baseline below the body, each item one or two lines of 19 px plus a 3 px gap, and an item
-// only on a page where all of its lines fit above the bottom edge.
+// baseline below the body, each item up to TODO_LINES lines of 19 px plus a 3 px gap, and an
+// item only on a page where all of its lines fit above the bottom edge.
 void pageTodos(const String &body, JsonArrayConst items) {
   display.setFont(&FreeSans9pt7b);
   measureOnly = true;
@@ -298,7 +300,7 @@ void pageTodos(const String &body, JsonArrayConst items) {
   int y = 196 + 1; // forces a new page at the first item
   int n = 0;
   for (JsonVariantConst item : items) {
-    int lines = (drawWrapped(item.as<String>(), 18, 0, 178, 19, 2) + 18) / 19; // baseline 0: no bottom cut
+    int lines = (drawWrapped(item.as<String>(), 18, 0, 178, 19, TODO_LINES) + 18) / 19; // baseline 0: no bottom cut
     if (y + (lines - 1) * 19 > 196 && todoPages < TODO_PAGES_MAX) {
       todoStart[todoPages++] = n;
       y = top;
@@ -346,26 +348,44 @@ void drawHabits(JsonDocument &doc) {
   partials = (partials + 1) % 10;
   if (full) display.setFullWindow(); else display.setPartialWindow(0, 0, 200, 200);
   display.firstPage();
+  // A name too long for the title bar beside the month gets its own line under the bar, and
+  // the calendar moves down; in a month that spans six weeks its squares shrink to fit.
+  String name = h["n"] | "Habit", month = doc["month"] | "";
+  int16_t bx, by;
+  uint16_t bw, bh;
+  display.setFont(&FreeSansBold9pt7b);
+  display.getTextBounds(name + "  " + month, 0, 0, &bx, &by, &bw, &bh);
+  bool ownLine = 28 + bw > 140;
+  int top = ownLine ? 20 : 0;
+  int rows = (first + dim + 6) / 7;
+  int pitch = min(23, (180 - 41 - top - 20) / max(1, rows - 1));
+  int sq = min(20, pitch - 3);
   do {
     display.fillScreen(GxEPD_WHITE);
-    drawTitleBar(String(h["n"] | "Habit") + "  " + (doc["month"] | ""), String(pct) + "%");
+    drawTitleBar(ownLine ? month : name + "  " + month, String(pct) + "%");
 
     display.setTextColor(GxEPD_BLACK);
+    if (ownLine) {
+      display.setFont(&FreeSans9pt7b);
+      display.getTextBounds(name, 0, 0, &bx, &by, &bw, &bh);
+      display.setCursor(max(2, (200 - (int)bw) / 2 - bx), 44);
+      display.print(name);
+    }
     display.setFont(NULL);
     for (int k = 0; k < 7; k++) { // weekday initials above the columns, Monday first
-      display.setCursor(9 + 26 * k + 7, 30);
+      display.setCursor(9 + 26 * k + 7, 30 + top);
       display.print("MTWTFSS"[k]);
     }
     for (int d = 1; d <= dim; d++) {
       int cell = first + d - 1;
-      int x = 9 + 26 * (cell % 7), y = 41 + 23 * (cell / 7);
-      if (done[d]) display.fillRect(x, y, 20, 20, GxEPD_BLACK);
-      else if (d <= today) display.drawRect(x, y, 20, 20, GxEPD_BLACK);
-      else display.fillRect(x + 9, y + 9, 2, 2, GxEPD_BLACK);
+      int x = 9 + 26 * (cell % 7) + (20 - sq) / 2, y = 41 + top + pitch * (cell / 7);
+      if (done[d]) display.fillRect(x, y, sq, sq, GxEPD_BLACK);
+      else if (d <= today) display.drawRect(x, y, sq, sq, GxEPD_BLACK);
+      else display.fillRect(x + sq / 2 - 1, y + sq / 2 - 1, 2, 2, GxEPD_BLACK);
       if (d == today) { // heavy outline, with a white gap when the square is filled
-        display.drawRect(x - 3, y - 3, 26, 26, GxEPD_BLACK);
-        display.drawRect(x - 2, y - 2, 24, 24, GxEPD_BLACK);
-        if (done[d]) display.drawRect(x - 1, y - 1, 22, 22, GxEPD_WHITE);
+        display.drawRect(x - 3, y - 3, sq + 6, sq + 6, GxEPD_BLACK);
+        display.drawRect(x - 2, y - 2, sq + 4, sq + 4, GxEPD_BLACK);
+        if (done[d]) display.drawRect(x - 1, y - 1, sq + 2, sq + 2, GxEPD_WHITE);
       }
     }
     display.setCursor(4, 189);
@@ -985,7 +1005,9 @@ bool drawCached(int i) {
     if (todoPages > 1) title += " " + String(todoPage + 1) + "/" + String(todoPages);
   }
   itemSel = i == TODOS ? todoSel : -1;
+  itemLines = i == TODOS ? TODO_LINES : 2;
   drawScreen(title, doc["body"] | "", doc["items"].as<JsonArrayConst>());
+  itemLines = 2;
   itemSel = -1;
   itemDone = 0;
   itemFirst = 0;

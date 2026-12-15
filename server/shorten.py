@@ -1,4 +1,4 @@
-"""Short labels for to-dos, so each fits in two lines of the device's to-do screen.
+"""Short labels for very long to-dos, so each fits on the device's to-do screen in full.
 
 The full name stays in Notion; only the device shows the short form. Labels are made by
 Claude once per distinct name, in the background, and kept in the server's SQLite database,
@@ -14,7 +14,7 @@ import tools
 
 log = logging.getLogger("webnote.shorten")
 
-MAX = 30  # with " (Wed)" after it, still fits two lines of the device's to-do screen
+MAX = screen.TODO_ITEM_MAX - 6  # only names too long for the screen are shortened; " (Wed)" fits after
 
 SCHEMA = {
     "type": "object",

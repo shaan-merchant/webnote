@@ -194,7 +194,7 @@ def habits_screen() -> dict:
     if not hs:
         return screen.make("text", "Habits", "No habits yet. Add one in Notion or on the dashboard.")
     first, dim = calendar.monthrange(today.year, today.month)
-    rows = [{"n": screen.ascii_clip(h["name"], 10), "s": h["streak"], "d": h["days"]} for h in hs]
+    rows = [{"n": screen.ascii_clip(h["name"], 24), "s": h["streak"], "d": h["days"]} for h in hs]
     return screen.make("habits", "Habits", month=today.strftime("%b"), first=first, dim=dim, today=today.day, habits=rows)
 
 
@@ -399,7 +399,7 @@ def dash_add_habit(body: NewHabit):
         _bad(e)
 
 
-@dash.delete("/api/habits/{habit_id}")
+@dash.delete("/api/habits/{habit_id:path}")  # :path, since a name can hold "/"
 def dash_remove_habit(habit_id: str):
     try:
         habits.remove(habit_id)
@@ -412,7 +412,7 @@ class Day(BaseModel):
     day: str  # YYYY-MM-DD
 
 
-@dash.post("/api/habits/{habit_id}/toggle")
+@dash.post("/api/habits/{habit_id:path}/toggle")
 def dash_toggle_habit(habit_id: str, body: Day):
     try:
         return {"done": habits.toggle(habit_id, body.day)}

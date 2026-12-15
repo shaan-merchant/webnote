@@ -375,7 +375,7 @@ class Screen(Gfx):
             top = self.draw_wrapped(body, 6, top, 172, 19, 2) + 4
         starts, y = [], 197
         for n, item in enumerate(items):
-            lines = (self.draw_wrapped(item, 18, 0, 178, 19, 2) + 18) // 19
+            lines = (self.draw_wrapped(item, 18, 0, 178, 19, 4) + 18) // 19
             if y + (lines - 1) * 19 > 196:
                 starts.append(n)
                 y = top
@@ -390,9 +390,9 @@ class Screen(Gfx):
         if sel >= 0:
             page = max(p for p in range(pages) if starts[p] <= sel)
         title = "To-dos" + (f" {page + 1}/{pages}" if pages > 1 else "")
-        self.draw_screen(title, "", items, battery, done, sel, first=starts[page], end=starts[page + 1])
+        self.draw_screen(title, "", items, battery, done, sel, first=starts[page], end=starts[page + 1], item_lines=4)
 
-    def draw_screen(self, title, body, items, battery=-1, done=(), sel=-1, first=0, end=1000):
+    def draw_screen(self, title, body, items, battery=-1, done=(), sel=-1, first=0, end=1000, item_lines=2):
         self.fill_screen(WHITE)
         self.fill_rect(0, 0, 200, BAR_H, BLACK)
         self.draw_spider(13, 12, 1, WHITE)
@@ -428,7 +428,7 @@ class Screen(Gfx):
                 self.fill_triangle(4, y - 6, 8, y - 10, 12, y - 6, BLACK)
                 self.fill_triangle(4, y - 6, 8, y - 2, 12, y - 6, BLACK)
             self.strike = is_done
-            y = self.draw_wrapped(item, 18, y, 178, 19, 2)
+            y = self.draw_wrapped(item, 18, y, 178, 19, item_lines)
             self.strike = False
             if selected:
                 self.rect(0, y0 - 15, 200, y - y0 + 1, BLACK)
@@ -454,27 +454,39 @@ class Screen(Gfx):
         h = doc["habits"][page]
         first, dim, today = doc["first"], doc["dim"], doc["today"]
         done = {d for d in h["d"] if 1 <= d <= 31}
+        name, month = h["n"], doc["month"]
+        self.set_font(SANS_B9)
+        own_line = 28 + self.text_bounds(f"{name}  {month}", 0, 0)[2] > 140
+        top = 20 if own_line else 0
+        rows = (first + dim + 6) // 7
+        pitch = min(23, (180 - 41 - top - 20) // max(1, rows - 1))
+        sq = min(20, pitch - 3)
         self.fill_screen(WHITE)
-        self.title_bar(f"{h['n']}  {doc['month']}", f"{battery}%")
+        self.title_bar(month if own_line else f"{name}  {month}", f"{battery}%")
         self.color = BLACK
+        if own_line:
+            self.set_font(SANS9)
+            bx, _, bw, _ = self.text_bounds(name, 0, 0)
+            self.set_cursor(max(2, (200 - bw) // 2 - bx), 44)
+            self.print(name)
         self.set_font(None)
         for k in range(7):
-            self.set_cursor(9 + 26 * k + 7, 30)
+            self.set_cursor(9 + 26 * k + 7, 30 + top)
             self.print("MTWTFSS"[k])
         for d in range(1, dim + 1):
             cell = first + d - 1
-            x, y = 9 + 26 * (cell % 7), 41 + 23 * (cell // 7)
+            x, y = 9 + 26 * (cell % 7) + (20 - sq) // 2, 41 + top + pitch * (cell // 7)
             if d in done:
-                self.fill_rect(x, y, 20, 20, BLACK)
+                self.fill_rect(x, y, sq, sq, BLACK)
             elif d <= today:
-                self.rect(x, y, 20, 20, BLACK)
+                self.rect(x, y, sq, sq, BLACK)
             else:
-                self.fill_rect(x + 9, y + 9, 2, 2, BLACK)
+                self.fill_rect(x + sq // 2 - 1, y + sq // 2 - 1, 2, 2, BLACK)
             if d == today:
-                self.rect(x - 3, y - 3, 26, 26, BLACK)
-                self.rect(x - 2, y - 2, 24, 24, BLACK)
+                self.rect(x - 3, y - 3, sq + 6, sq + 6, BLACK)
+                self.rect(x - 2, y - 2, sq + 4, sq + 4, BLACK)
                 if d in done:
-                    self.rect(x - 1, y - 1, 22, 22, WHITE)
+                    self.rect(x - 1, y - 1, sq + 2, sq + 2, WHITE)
         self.set_cursor(4, 189)
         self.print(f"{len(done)} of {today} days")
         self.set_cursor(102, 189)
@@ -705,7 +717,7 @@ def screens():
         lambda s: s.draw_clock(now, free, 82, free_day_image=(None, 122, 200)))
     add("home_no_picture", "Home: free day, no picture built in", lambda s: s.draw_clock(now, [], 82))
 
-    todos = ["* Settle advisor role w/ board (Fri)", "Call the dentist (Mon)", "* Pick Day 1 icebreaker for welcome",
+    todos = ["* Settle advisor role w/ board (Fri)", "Call the dentist (Mon)", "* Pick Day 1 icebreaker for the welcome session",
              "Return library books", "Plan weekend trip w/ Sam and Alex", "* Prep MC speaking parts (Sat)",
              "Email Prof. Lee re: lab report", "Buy birthday card"]
     done = {7}
@@ -721,7 +733,7 @@ def screens():
 
     first, dim = calendar.monthrange(2026, 12)
     habit_doc = {"month": "Dec", "first": first, "dim": dim, "today": 4,
-                 "habits": [{"n": "Gym", "s": 2, "d": [1, 3, 4]}, {"n": "Read", "s": 0, "d": [1, 2]}]}
+                 "habits": [{"n": "Gym", "s": 2, "d": [1, 3, 4]}, {"n": "Reading/Creative Outlet", "s": 0, "d": [1, 2]}]}
     add("habit_gym", "Habit page (1 of 2)", lambda s: s.draw_habits(habit_doc, 0, 82))
     add("habit_read", "Habit page (2 of 2)", lambda s: s.draw_habits(habit_doc, 1, 82))
 
